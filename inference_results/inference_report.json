@@ -1,0 +1,12 @@
+{
+  "total_images": 1,
+  "successful": 0,
+  "failed": 1,
+  "results": [
+    {
+      "image": "demo\\demo.png",
+      "result": null,
+      "status": "inference_failed"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "SFAM": {
+    "total_parameters": 148312,
+    "trainable_parameters": 148312,
+    "total_parameters_m": 0.1483,
+    "trainable_parameters_m": 0.1483,
+    "timestamp": "2025-09-19 13:58:45"
+  },
+  "MSCA": {
+    "total_parameters": 99856,
+    "trainable_parameters": 99856,
+    "total_parameters_m": 0.0999,
+    "trainable_parameters_m": 0.0999,
+    "timestamp": "2025-09-19 13:58:45"
+  },
+  "ADSAN-Light": {
+    "total_parameters": 1251041,
+    "trainable_parameters": 1251041,
+    "total_parameters_m": 1.251,
+    "trainable_parameters_m": 1.251,
+    "timestamp": "2025-09-19 13:58:45"
+  },
+  "MS_CAM": {
+    "total_parameters": 291107,
+    "trainable_parameters": 291107,
+    "total_parameters_m": 0.2911,
+    "trainable_parameters_m": 0.2911,
+    "timestamp": "2025-09-19 13:58:45"
+  }
+}

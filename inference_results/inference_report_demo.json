@@ -1,0 +1,15 @@
+{
+  "image_name": "demo",
+  "total_pixels": 524288,
+  "disease_pixels": 32640,
+  "healthy_pixels": 491648,
+  "disease_ratio": 6.2255859375,
+  "image_size": {
+    "height": 512,
+    "width": 1024
+  },
+  "analysis": {
+    "disease_severity": "Medium",
+    "recommendation": "Normal condition"
+  }
+}
