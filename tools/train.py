@@ -1803,17 +1803,35 @@ if __name__ == '__main__':
     config_file = args.config
     work_dir = args.work_dir if args.work_dir else osp.join('./work_dirs', osp.splitext(osp.basename(args.config))[0])
     
-    # 优先使用best_mIoU权重，否则使用latest权重
-    best_checkpoint = os.path.join(work_dir, 'best_mIoU_iter_160000.pth')
-    latest_checkpoint = os.path.join(work_dir, 'latest.pth')
-    
+    # 动态查找权重文件：优先使用best_mIoU权重，否则使用latest权重，最后使用最新的.pth文件
     checkpoint_file = None
-    if os.path.exists(best_checkpoint):
-        checkpoint_file = best_checkpoint
-        print(f"🎯 使用最佳权重: {best_checkpoint}")
-    elif os.path.exists(latest_checkpoint):
-        checkpoint_file = latest_checkpoint
-        print(f"📁 使用最新权重: {latest_checkpoint}")
+    work_dir_path = Path(work_dir)
+    
+    if work_dir_path.exists():
+        # 查找所有.pth文件
+        checkpoint_files = list(work_dir_path.glob('*.pth'))
+        
+        if checkpoint_files:
+            # 优先查找best_mIoU权重
+            best_checkpoint = None
+            for checkpoint in checkpoint_files:
+                if 'best_mIoU' in checkpoint.name:
+                    best_checkpoint = checkpoint
+                    break
+            
+            if best_checkpoint:
+                checkpoint_file = str(best_checkpoint)
+                print(f"🎯 使用最佳权重: {checkpoint_file}")
+            else:
+                # 查找latest权重
+                latest_checkpoint = work_dir_path / 'latest.pth'
+                if latest_checkpoint.exists():
+                    checkpoint_file = str(latest_checkpoint)
+                    print(f"📁 使用最新权重: {checkpoint_file}")
+                else:
+                    # 使用最新的.pth文件
+                    checkpoint_file = str(max(checkpoint_files, key=lambda x: x.stat().st_mtime))
+                    print(f"📦 使用最新检查点: {checkpoint_file}")
     
     data_root = "data/rice_leaf_disease"  # 数据集根目录
     output_dir = os.path.join(work_dir, 'inference_results')  # 推理结果输出到工作目录下
