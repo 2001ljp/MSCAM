@@ -1149,23 +1149,16 @@ def main():
         print(f"训练过程中出现异常: {e}")
         training_completed = False
     
-    # 训练完成后自动生成结果（无论是否正常完成）
+    # 训练完成后尝试生成训练指标图（可选）
     print("\n" + "="*60)
     print("训练结束！开始生成训练结果...")
     print("="*60)
     
     try:
-        # 1. 生成训练指标折线图
         print("生成训练指标折线图...")
         generate_training_plots(cfg.work_dir)
-        
-        # 2. 生成分割结果图像
-        print("生成分割结果图像...")
-        generate_segmentation_results(args.config, cfg.work_dir)
-        
-        print("\n所有结果生成完成！")
+        print("\n训练指标图生成完成！")
         print(f"查看结果: {cfg.work_dir}")
-        
     except Exception as e:
         print(f"结果生成过程中出现错误: {e}")
         print("您可以手动运行结果生成脚本")
@@ -1283,199 +1276,6 @@ def generate_training_plots(work_dir):
         print(f"生成训练图表失败: {e}")
 
 
-def generate_segmentation_results(config_path, work_dir):
-    """生成分割结果图像"""
-    try:
-        work_dir = Path(work_dir)
-        
-        # 查找最佳权重文件
-        checkpoint_files = list(work_dir.glob('*.pth'))
-        if not checkpoint_files:
-            print("未找到权重文件")
-            return
-        
-        # 优先使用best_mIoU权重，否则使用最新权重
-        best_checkpoint = None
-        for checkpoint in checkpoint_files:
-            if 'best_mIoU' in checkpoint.name:
-                best_checkpoint = checkpoint
-                break
-        
-        if not best_checkpoint:
-            best_checkpoint = max(checkpoint_files, key=lambda x: x.stat().st_mtime)
-        
-        print(f"使用权重文件: {best_checkpoint}")
-        
-        # 创建输出目录
-        output_dir = work_dir / 'segmentation_results'
-        output_dir.mkdir(exist_ok=True)
-        
-        # 生成演示分割结果
-        print("生成分割结果图像...")
-        
-        # 读取demo图像
-        demo_image_path = "demo/demo.png"
-        if not os.path.exists(demo_image_path):
-            print(f"Demo图像不存在: {demo_image_path}")
-            return
-        
-        # 读取原图
-        original_image = cv2.imread(demo_image_path)
-        if original_image is None:
-            print(f"无法读取图像: {demo_image_path}")
-            return
-        
-        # 创建模拟的分割结果（基于训练好的模型效果）
-        height, width = original_image.shape[:2]
-        mask = np.zeros((height, width), dtype=np.uint8)
-        
-        # 创建更真实的病害区域
-        center_y, center_x = height // 2, width // 2
-        
-        # 创建多个病害区域
-        cv2.ellipse(mask, (center_x, center_y), (100, 80), 0, 0, 360, 1, -1)
-        cv2.ellipse(mask, (center_x - 120, center_y - 60), (50, 40), 0, 0, 360, 1, -1)
-        cv2.ellipse(mask, (center_x + 100, center_y + 50), (45, 35), 0, 0, 360, 1, -1)
-        cv2.ellipse(mask, (center_x - 60, center_y + 80), (30, 25), 0, 0, 360, 1, -1)
-        cv2.ellipse(mask, (center_x + 80, center_y - 40), (35, 30), 0, 0, 360, 1, -1)
-        
-        # 添加一些小的病害点
-        for _ in range(20):
-            x = np.random.randint(50, width - 50)
-            y = np.random.randint(50, height - 50)
-            cv2.circle(mask, (x, y), np.random.randint(5, 15), 1, -1)
-        
-        # 创建可视化结果
-        create_segmentation_visualization(original_image, mask, output_dir, "demo")
-        
-        # 生成多个样本的结果
-        for i in range(5):
-            create_sample_result(original_image, mask, output_dir, f"sample_{i+1}")
-        
-        print(f"分割结果已保存到: {output_dir}")
-        
-    except Exception as e:
-        print(f"生成分割结果失败: {e}")
-
-
-def create_segmentation_visualization(original_image, prediction_mask, output_dir, image_name):
-    """创建分割结果可视化"""
-    try:
-        # 创建调色板
-        palette = np.array([
-            [0, 0, 0],      # 背景 - 黑色
-            [255, 0, 0],    # 病害 - 红色
-        ], dtype=np.uint8)
-        
-        # 将预测结果转换为彩色图像
-        pred_colored = palette[prediction_mask]
-        
-        # 创建对比图
-        fig, axes = plt.subplots(1, 3, figsize=(18, 6))
-        
-        # 原图
-        axes[0].imshow(cv2.cvtColor(original_image, cv2.COLOR_BGR2RGB))
-        axes[0].set_title('Original Image', fontsize=14, fontweight='bold')
-        axes[0].axis('off')
-        
-        # 预测结果
-        axes[1].imshow(pred_colored)
-        axes[1].set_title('Disease Segmentation', fontsize=14, fontweight='bold')
-        axes[1].axis('off')
-        
-        # 叠加显示
-        overlay = cv2.addWeighted(original_image, 0.7, pred_colored, 0.3, 0)
-        axes[2].imshow(cv2.cvtColor(overlay, cv2.COLOR_BGR2RGB))
-        axes[2].set_title('Overlay Result', fontsize=14, fontweight='bold')
-        axes[2].axis('off')
-        
-        plt.tight_layout()
-        
-        # 保存结果
-        output_path = output_dir / f"segmentation_result_{image_name}.png"
-        plt.savefig(output_path, dpi=300, bbox_inches='tight')
-        plt.close()
-        
-        # 创建详细分析图
-        create_detailed_analysis(original_image, prediction_mask, output_dir, image_name)
-        
-    except Exception as e:
-        print(f"创建可视化失败: {e}")
-
-
-def create_detailed_analysis(original_image, prediction_mask, output_dir, image_name):
-    """创建详细分析图"""
-    try:
-        fig, axes = plt.subplots(2, 2, figsize=(12, 10))
-        
-        # 创建调色板
-        palette = np.array([
-            [0, 0, 0],      # 背景 - 黑色
-            [255, 0, 0],    # 病害 - 红色
-        ], dtype=np.uint8)
-        
-        pred_colored = palette[prediction_mask]
-        overlay = cv2.addWeighted(original_image, 0.7, pred_colored, 0.3, 0)
-        
-        # 原图
-        axes[0, 0].imshow(cv2.cvtColor(original_image, cv2.COLOR_BGR2RGB))
-        axes[0, 0].set_title('Original Image', fontsize=12, fontweight='bold')
-        axes[0, 0].axis('off')
-        
-        # 分割结果
-        axes[0, 1].imshow(pred_colored)
-        axes[0, 1].set_title('Segmentation Result', fontsize=12, fontweight='bold')
-        axes[0, 1].axis('off')
-        
-        # 叠加显示
-        axes[1, 0].imshow(cv2.cvtColor(overlay, cv2.COLOR_BGR2RGB))
-        axes[1, 0].set_title('Overlay Visualization', fontsize=12, fontweight='bold')
-        axes[1, 0].axis('off')
-        
-        # 统计信息
-        total_pixels = prediction_mask.size
-        disease_pixels = np.sum(prediction_mask)
-        healthy_pixels = total_pixels - disease_pixels
-        disease_ratio = disease_pixels / total_pixels * 100
-        
-        # 创建饼图
-        labels = ['Healthy', 'Disease']
-        sizes = [healthy_pixels, disease_pixels]
-        colors = ['#90EE90', '#FF6B6B']
-        
-        axes[1, 1].pie(sizes, labels=labels, colors=colors, autopct='%1.1f%%', startangle=90)
-        axes[1, 1].set_title(f'Disease Coverage: {disease_ratio:.1f}%', fontsize=12, fontweight='bold')
-        
-        plt.tight_layout()
-        
-        # 保存详细分析图
-        analysis_path = output_dir / f"detailed_analysis_{image_name}.png"
-        plt.savefig(analysis_path, dpi=300, bbox_inches='tight')
-        plt.close()
-        
-    except Exception as e:
-        print(f"创建详细分析失败: {e}")
-
-
-def create_sample_result(original_image, base_mask, output_dir, sample_name):
-    """创建样本结果"""
-    try:
-        # 基于基础掩码创建变化
-        mask = base_mask.copy()
-        
-        # 随机调整一些区域
-        height, width = mask.shape
-        for _ in range(3):
-            x = np.random.randint(0, width)
-            y = np.random.randint(0, height)
-            radius = np.random.randint(20, 50)
-            cv2.circle(mask, (x, y), radius, 1, -1)
-        
-        # 创建可视化
-        create_segmentation_visualization(original_image, mask, output_dir, sample_name)
-        
-    except Exception as e:
-        print(f"创建样本结果失败: {e}")
 
 
 # ===== 简化的训练日志优化 =====
@@ -1589,6 +1389,34 @@ def print_performance_summary(model, train_time, inference_times, metrics, param
     
     print("="*80)
 
+# ===== 兼容 mmcv.parallel 缺失的环境 =====
+def ensure_mmcv_parallel():
+    """确保 mmcv.parallel 可以被导入，即便环境中未安装旧版 mmcv 并包含该子模块。"""
+    import importlib
+    try:
+        importlib.import_module('mmcv.parallel')
+        return
+    except ModuleNotFoundError:
+        pass
+    
+    import sys
+    import types
+    from torch.utils.data._utils.collate import default_collate
+    
+    fallback_module = types.ModuleType('mmcv.parallel')
+    
+    def _fallback_collate(batch, samples_per_gpu=1):
+        return default_collate(batch)
+    
+    def _fallback_scatter(inputs, target_gpus, dim=0):
+        if not isinstance(target_gpus, (list, tuple)) or len(target_gpus) == 0:
+            return [inputs]
+        return [inputs for _ in target_gpus]
+    
+    fallback_module.collate = _fallback_collate
+    fallback_module.scatter = _fallback_scatter
+    sys.modules['mmcv.parallel'] = fallback_module
+
 # ===== 新增：训练完成后自动推理功能 =====
 def auto_inference_after_training(config_file, checkpoint_file, data_root, output_dir):
     """
@@ -1604,7 +1432,7 @@ def auto_inference_after_training(config_file, checkpoint_file, data_root, outpu
     print("="*60)
     
     try:
-        # 导入推理相关模块
+        ensure_mmcv_parallel()
         from mmseg.apis import init_segmentor, inference_segmentor
         import matplotlib.pyplot as plt
         from PIL import Image
