@@ -8,7 +8,11 @@ import numpy as np
 import torch
 import torch.distributed as dist
 from mmcv.image import tensor2imgs
-from mmcv.runner import get_dist_info
+# 兼容性修复：MMCV 2.0+ 使用 mmengine.dist
+try:
+    from mmengine.dist import get_dist_info
+except ImportError:
+    from mmcv.runner import get_dist_info
 from IPython import embed
 from mmseg.ops import resize
 

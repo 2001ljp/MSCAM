@@ -2,7 +2,11 @@ import matplotlib.pyplot as plt
 import mmcv
 import torch
 from mmcv.parallel import collate, scatter
-from mmcv.runner import load_checkpoint
+# 兼容性修复：MMCV 2.0+ 使用 mmengine.runner
+try:
+    from mmengine.runner import load_checkpoint
+except ImportError:
+    from mmcv.runner import load_checkpoint
 
 from mmseg.datasets.pipelines import Compose
 from mmseg.models import build_segmentor
