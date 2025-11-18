@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import cv2
 from datetime import datetime
+import re
 
 # 从 mmengine 导入必要的模块
 from mmengine.config import Config, DictAction
@@ -1167,111 +1168,204 @@ def main():
 
 
 def generate_training_plots(work_dir):
-    """生成训练指标折线图"""
+    """生成训练指标折线图，兼容 mmengine scalars 与纯文本日志"""
+
+    def _parse_json_like_log(log_path):
+        train_losses, train_iters = [], []
+        val_losses, val_loss_iters = [], []
+        val_mious, val_miou_iters = [], []
+        val_accs, val_acc_iters = [], []
+
+        with open(log_path, 'r', encoding='utf-8', errors='ignore') as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+                step = data.get('step') or data.get('iter') or len(train_iters) + 1
+
+                if 'decode.loss_seg' in data:
+                    try:
+                        train_losses.append(float(data['decode.loss_seg']))
+                        train_iters.append(step)
+                    except (TypeError, ValueError):
+                        pass
+
+                if 'val/loss' in data:
+                    try:
+                        val_losses.append(float(data['val/loss']))
+                        val_loss_iters.append(step)
+                    except (TypeError, ValueError):
+                        pass
+
+                if 'val/mIoU' in data:
+                    try:
+                        val_mious.append(float(data['val/mIoU']))
+                        val_miou_iters.append(step)
+                    except (TypeError, ValueError):
+                        pass
+
+                val_acc_key = None
+                if 'val/mAcc' in data:
+                    val_acc_key = 'val/mAcc'
+                elif 'val/acc' in data:
+                    val_acc_key = 'val/acc'
+                if val_acc_key:
+                    try:
+                        val_accs.append(float(data[val_acc_key]))
+                        val_acc_iters.append(step)
+                    except (TypeError, ValueError):
+                        pass
+
+        return (train_losses, train_iters, val_losses, val_loss_iters,
+                val_mious, val_miou_iters, val_accs, val_acc_iters)
+
+    def _parse_plain_text_log(log_path):
+        train_losses, train_iters = [], []
+        val_losses, val_loss_iters = [], []
+        val_mious, val_miou_iters = [], []
+        val_accs, val_acc_iters = [], []
+        iter_idx = 0
+
+        def _extract_scalar(text, key):
+            match = re.search(rf'{re.escape(key)}:\s*([-\d\.eE]+)', text)
+            if match:
+                try:
+                    return float(match.group(1))
+                except ValueError:
+                    return None
+            return None
+
+        def _extract_metric_dict(text):
+            matches = re.findall(r'([A-Za-z0-9_/\.\-]+):\s*([-\d\.eE]+)', text)
+            metrics = {}
+            for k, v in matches:
+                try:
+                    metrics[k] = float(v)
+                except ValueError:
+                    continue
+            return metrics
+
+        with open(log_path, 'r', encoding='utf-8', errors='ignore') as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line:
+                    continue
+
+                if 'Epoch(train)' in line and 'decode.loss_seg' in line:
+                    loss = _extract_scalar(line, 'decode.loss_seg')
+                    if loss is not None:
+                        iter_idx += 1
+                        train_losses.append(loss)
+                        train_iters.append(iter_idx)
+                    continue
+
+                if 'Epoch(train)' in line:
+                    iter_idx += 1
+
+                if 'val metrics' in line or ('Epoch(val)' in line and 'val/mIoU' in line):
+                    metrics = _extract_metric_dict(line)
+                    step = iter_idx if iter_idx else len(train_iters)
+
+                    if 'val/mIoU' in metrics:
+                        val_mious.append(metrics['val/mIoU'])
+                        val_miou_iters.append(step)
+                    if 'val/mAcc' in metrics:
+                        val_accs.append(metrics['val/mAcc'])
+                        val_acc_iters.append(step)
+                    elif 'val/acc' in metrics:
+                        val_accs.append(metrics['val/acc'])
+                        val_acc_iters.append(step)
+                    if 'val/loss' in metrics:
+                        val_losses.append(metrics['val/loss'])
+                        val_loss_iters.append(step)
+
+        return (train_losses, train_iters, val_losses, val_loss_iters,
+                val_mious, val_miou_iters, val_accs, val_acc_iters)
+
     try:
         work_dir = Path(work_dir)
-        
-        # 查找日志文件 - 支持多种格式
-        log_files = []
-        
-        # 1. 查找 .log.json 文件（MMEngine格式）
-        log_files.extend(list(work_dir.glob('**/*.log.json')))
-        
-        # 2. 查找 .log 文件（普通日志格式）
-        if not log_files:
-            log_files.extend(list(work_dir.glob('**/*.log')))
-        
-        # 3. 查找 vis_data 目录下的 scalars.json
-        if not log_files:
-            scalars_files = list(work_dir.glob('**/vis_data/scalars.json'))
-            log_files.extend(scalars_files)
-        
-        if not log_files:
+
+        candidates = []
+        candidates.extend([(p, 'json') for p in work_dir.glob('**/*.log.json')])
+        candidates.extend([(p, 'json') for p in work_dir.glob('**/vis_data/scalars.json')])
+        candidates.extend([(p, 'text') for p in work_dir.glob('**/*.log')])
+
+        if not candidates:
             print("未找到训练日志文件")
             print(f"   搜索路径: {work_dir}")
             print("   支持的文件格式: *.log.json, *.log, vis_data/scalars.json")
             return
-        
-        # 读取最新的日志文件
-        latest_log = max(log_files, key=lambda x: x.stat().st_mtime)
-        print(f"读取训练日志: {latest_log}")
-        
-        # 解析日志数据
-        train_losses = []
-        val_losses = []
-        val_mious = []
-        val_accs = []
-        iterations = []
-        
-        with open(latest_log, 'r') as f:
-            for line in f:
-                try:
-                    data = json.loads(line.strip())
-                    if 'mode' in data:
-                        if data['mode'] == 'train' and 'decode.loss_seg' in data:
-                            train_losses.append(data['decode.loss_seg'])
-                            iterations.append(data.get('step', len(iterations)))
-                        elif data['mode'] == 'val' and 'val/loss' in data:
-                            val_losses.append(data['val/loss'])
-                            if 'val/mIoU' in data:
-                                val_mious.append(data['val/mIoU'])
-                            if 'val/acc' in data:
-                                val_accs.append(data['val/acc'])
-                except:
-                    continue
-        
-        if not train_losses:
+
+        selected_log = None
+        parsed_data = None
+
+        for log_path, parser_type in sorted(candidates, key=lambda x: x[0].stat().st_mtime, reverse=True):
+            print(f"读取训练日志: {log_path}")
+            if parser_type == 'text':
+                parsed = _parse_plain_text_log(log_path)
+            else:
+                parsed = _parse_json_like_log(log_path)
+
+            train_losses, *_ = parsed
+            if train_losses:
+                selected_log = log_path
+                parsed_data = parsed
+                break
+            else:
+                print("  ⚠️ 未能在该日志中解析到训练指标，尝试下一个候选文件。")
+
+        if selected_log is None or parsed_data is None:
             print("日志文件中没有找到训练数据")
             return
-        
-        # 创建图表
+
+        (train_losses, train_iters,
+         val_losses, val_loss_iters,
+         val_mious, val_miou_iters,
+         val_accs, val_acc_iters) = parsed_data
+
         fig, axes = plt.subplots(2, 2, figsize=(15, 10))
         fig.suptitle('Training Metrics', fontsize=16, fontweight='bold')
-        
-        # 训练损失
+
         if train_losses:
-            axes[0, 0].plot(iterations[:len(train_losses)], train_losses, 'b-', linewidth=2)
+            axes[0, 0].plot(train_iters, train_losses, 'b-', linewidth=2)
             axes[0, 0].set_title('Training Loss', fontweight='bold')
             axes[0, 0].set_xlabel('Iteration')
             axes[0, 0].set_ylabel('Loss')
             axes[0, 0].grid(True, alpha=0.3)
-        
-        # 验证损失
+
         if val_losses:
-            val_iters = iterations[-len(val_losses):] if len(val_losses) < len(iterations) else iterations
-            axes[0, 1].plot(val_iters, val_losses, 'r-', linewidth=2)
+            axes[0, 1].plot(val_loss_iters, val_losses, 'r-', linewidth=2)
             axes[0, 1].set_title('Validation Loss', fontweight='bold')
             axes[0, 1].set_xlabel('Iteration')
             axes[0, 1].set_ylabel('Loss')
             axes[0, 1].grid(True, alpha=0.3)
-        
-        # 验证mIoU
+
         if val_mious:
-            val_iters = iterations[-len(val_mious):] if len(val_mious) < len(iterations) else iterations
-            axes[1, 0].plot(val_iters, val_mious, 'g-', linewidth=2)
+            axes[1, 0].plot(val_miou_iters, val_mious, 'g-', linewidth=2)
             axes[1, 0].set_title('Validation mIoU', fontweight='bold')
             axes[1, 0].set_xlabel('Iteration')
             axes[1, 0].set_ylabel('mIoU')
             axes[1, 0].grid(True, alpha=0.3)
-        
-        # 验证准确率
+
         if val_accs:
-            val_iters = iterations[-len(val_accs):] if len(val_accs) < len(iterations) else iterations
-            axes[1, 1].plot(val_iters, val_accs, 'm-', linewidth=2)
+            axes[1, 1].plot(val_acc_iters, val_accs, 'm-', linewidth=2)
             axes[1, 1].set_title('Validation Accuracy', fontweight='bold')
             axes[1, 1].set_xlabel('Iteration')
             axes[1, 1].set_ylabel('Accuracy')
             axes[1, 1].grid(True, alpha=0.3)
-        
+
         plt.tight_layout()
-        
-        # 保存图表
         plot_path = work_dir / 'training_metrics.png'
         plt.savefig(plot_path, dpi=300, bbox_inches='tight')
         plt.close()
-        
+
         print(f"训练指标图表已保存: {plot_path}")
-        
+
     except Exception as e:
         print(f"生成训练图表失败: {e}")
 

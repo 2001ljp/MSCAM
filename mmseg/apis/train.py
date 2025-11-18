@@ -3,8 +3,45 @@ import warnings
 
 import numpy as np
 import torch
-from mmcv.parallel import MMDataParallel, MMDistributedDataParallel
-from mmcv.runner import build_optimizer, build_runner
+import torch.nn as nn
+
+try:
+    from mmcv.parallel import MMDataParallel, MMDistributedDataParallel
+except ImportError:
+    warnings.warn(
+        'mmcv.parallel is not available. Falling back to torch.nn parallel wrappers. '
+        'If you need the original MMCV behavior, please install mmcv<2.0.',
+        RuntimeWarning)
+
+    class MMDataParallel(nn.DataParallel):
+        """Fallback wrapper mimicking MMCV's MMDataParallel behaviour."""
+
+        def __getattr__(self, name):
+            try:
+                return super().__getattr__(name)
+            except AttributeError:
+                return getattr(self.module, name)
+
+    class MMDistributedDataParallel(torch.nn.parallel.DistributedDataParallel):
+        """Fallback wrapper mimicking MMCV's MMDistributedDataParallel."""
+
+        def __getattr__(self, name):
+            if name == 'module':
+                return super().__getattr__(name)
+            return getattr(self.module, name)
+
+try:
+    from mmcv.runner import build_optimizer, build_runner
+    _MMCV_RUNNER_AVAILABLE = True
+except ImportError:
+    build_optimizer = None  # type: ignore
+    build_runner = None  # type: ignore
+    _MMCV_RUNNER_AVAILABLE = False
+
+try:
+    from mmengine.logging import MMLogger
+except ImportError:
+    MMLogger = None
 
 from mmseg.core import DistEvalHook, EvalHook
 from mmseg.datasets import build_dataloader, build_dataset
@@ -37,7 +74,13 @@ def train_segmentor(model,
                     timestamp=None,
                     meta=None):
     """Launch segmentor training."""
-    logger = MMLogger.get_current_instance()
+    if not _MMCV_RUNNER_AVAILABLE:
+        raise ImportError(
+            'mmcv.runner is not available in this environment. '
+            'The legacy train_segmentor API requires MMCV 1.x. '
+            'Please install mmcv<2.0 or migrate to MMEngine training pipelines.')
+
+    logger = MMLogger.get_current_instance() if MMLogger else get_root_logger()
 
     # prepare data loaders
     dataset = dataset if isinstance(dataset, (list, tuple)) else [dataset]
