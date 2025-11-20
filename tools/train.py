@@ -54,15 +54,13 @@ from mmseg.models.backbones import mit_b0  # 关键导入，注册 mit_b0
 # 在所有导入之后，main()之前
 from mmengine.registry import METRICS
 
+# 避免重复注册导致的告警，只在缺失时注册
 try:
-    from mmseg.evaluation import IoUMetric, IoU
-    # 注册可能需要的别名
-    METRICS.register_module(name='IoUMetric', module=IoU)  # 最可能需要的
-    if hasattr(METRICS, 'module_dict') and 'IoU' in METRICS.module_dict:
-        METRICS.register_module(name='IoUMetric', module=METRICS.get('IoU'))
+    from mmseg.evaluation import IoUMetric
+    if 'IoUMetric' not in METRICS.module_dict:
+        METRICS.register_module(name='IoUMetric', module=IoUMetric)
 except Exception as e:
     print(f"兼容性注册失败: {e}")
-    pass
 
 
 # 将TensorboardHook类定义放在main()函数外部:
@@ -332,18 +330,20 @@ class EarlyStoppingHook(Hook):
                     # 尝试设置训练循环的最大epoch
                     if hasattr(runner, 'train_loop'):
                         try:
-                            # 尝试直接设置max_epochs
-                            runner.train_loop.max_epochs = current_epoch
+                            # 尝试设置max_epochs并标记 stop_training
+                            if hasattr(runner.train_loop, '_max_epochs'):
+                                runner.train_loop._max_epochs = current_epoch
+                            if hasattr(runner.train_loop, 'stop_training'):
+                                runner.train_loop.stop_training = True
                             print(f"已设置最大训练epoch为 {current_epoch}")
-                        except (AttributeError, TypeError):
-                            # 如果无法设置，使用停止训练的方式
-                            print(f"无法设置max_epochs，将通过其他方式停止训练")
+                        except Exception as err:
+                            print(f"无法设置max_epochs，将通过其他方式停止训练: {err}")
     
     def after_train_epoch(self, runner):
         """每个训练epoch后检查是否需要停止"""
         if self.should_stop:
-            # 设置runner的停止标志
-            runner.should_stop = True
+            if hasattr(runner, 'train_loop') and hasattr(runner.train_loop, 'stop_training'):
+                runner.train_loop.stop_training = True
             print("🛑 早停标志已设置，训练将在当前epoch结束后停止")
     
     def after_run(self, runner):
@@ -1407,16 +1407,53 @@ def calculate_model_complexity(model, input_shape=(3, 512, 512)):
         flops: FLOPS
     """
     try:
-        # 计算参数量和FLOPS
+        # 创建一个包装器，将字典输入转换为forward_test需要的格式
+        class ModelWrapper(torch.nn.Module):
+            def __init__(self, model):
+                super().__init__()
+                self.model = model
+            
+            def forward(self, *args, **kwargs):
+                # 如果传入的是字典格式（从input_constructor返回）
+                if len(args) == 0 and 'img' in kwargs:
+                    imgs = kwargs['img']
+                    img_metas = kwargs.get('img_metas', [])
+                    # 调用forward_test
+                    return self.model.forward_test(imgs, img_metas)
+                # 否则直接调用原模型的forward
+                return self.model(*args, **kwargs)
+        
+        wrapped_model = ModelWrapper(model)
+        
+        def _seg_input_constructor(input_shape):
+            c, h, w = input_shape
+            first_param = next(model.parameters(), None)
+            device = first_param.device if first_param is not None else 'cpu'
+            dummy = torch.randn(1, c, h, w, device=device)
+            img_meta = dict(
+                img_shape=(h, w, c),
+                ori_shape=(h, w, c),
+                pad_shape=(h, w, c),
+                batch_input_shape=(h, w),
+                scale_factor=1.0,
+                flip=False,
+                flip_direction=None
+            )
+            # mmseg 的 forward_test 期望 list[Tensor] 与嵌套 list 的 img_metas
+            return dict(img=[dummy], img_metas=[[img_meta]])
+
         flops, params = get_model_complexity_info(
-            model, 
-            input_shape, 
+            wrapped_model,
+            input_shape,
+            input_constructor=_seg_input_constructor,
             print_per_layer_stat=False,
             as_strings=True
         )
         return params, flops
     except Exception as e:
         print(f"计算模型复杂度时出错: {e}")
+        import traceback
+        traceback.print_exc()
         return "N/A", "N/A"
 
 def calculate_metrics(predictions, ground_truths, num_classes=2):
@@ -1539,6 +1576,40 @@ def auto_inference_after_training(config_file, checkpoint_file, data_root, outpu
         
         # 初始化模型
         print("📦 加载训练好的模型...")
+        # 先加载checkpoint，处理model.前缀问题
+        import torch
+        temp_checkpoint_file = None
+        
+        # 尝试加载checkpoint并处理键名
+        try:
+            checkpoint = torch.load(checkpoint_file, map_location='cpu')
+            if 'state_dict' in checkpoint:
+                state_dict = checkpoint['state_dict']
+            else:
+                state_dict = checkpoint
+            
+            # 检查是否有model.前缀，如果有则去除
+            new_state_dict = {}
+            has_model_prefix = any(k.startswith('model.') for k in state_dict.keys())
+            
+            if has_model_prefix:
+                print("   检测到checkpoint中有model.前缀，正在处理...")
+                for k, v in state_dict.items():
+                    if k.startswith('model.'):
+                        new_key = k[6:]  # 去掉'model.'前缀
+                        new_state_dict[new_key] = v
+                    else:
+                        new_state_dict[k] = v
+                checkpoint['state_dict'] = new_state_dict
+                # 保存处理后的checkpoint到临时文件
+                temp_checkpoint_file = checkpoint_file.replace('.pth', '_temp.pth')
+                torch.save(checkpoint, temp_checkpoint_file)
+                checkpoint_file = temp_checkpoint_file
+                print("   ✅ 已处理checkpoint键名，使用临时文件加载")
+        
+        except Exception as e:
+            print(f"   ⚠️  处理checkpoint时出错，将使用原始checkpoint: {e}")
+        
         model = init_segmentor(config_file, checkpoint_file, device='cuda:0')
         
         # 计算模型复杂度
@@ -1547,27 +1618,126 @@ def auto_inference_after_training(config_file, checkpoint_file, data_root, outpu
         print(f"   参数量: {params}")
         print(f"   FLOPS: {flops}")
         
-        # 获取测试图像列表
-        test_img_dir = os.path.join(data_root, 'images', 'test')
-        test_ann_dir = os.path.join(data_root, 'annotations', 'test')
+        # 从配置文件读取数据集信息
+        print("📂 从配置文件读取数据集信息...")
+        inference_cfg = Config.fromfile(config_file)
+        test_img_dir = None
+        test_ann_dir = None
+        img_files = []
         
-        if not os.path.exists(test_img_dir):
-            print(f"⚠️  测试图像目录不存在: {test_img_dir}")
-            print("尝试使用验证集进行推理...")
-            test_img_dir = os.path.join(data_root, 'images', 'val')
-            test_ann_dir = os.path.join(data_root, 'annotations', 'val')
+        # 优先从test配置读取，其次val，最后train
+        dataset_configs = []
+        if hasattr(inference_cfg, 'data') and inference_cfg.data:
+            # 支持字典和属性访问
+            if isinstance(inference_cfg.data, dict):
+                if 'test' in inference_cfg.data:
+                    dataset_configs.append(('test', inference_cfg.data['test']))
+                if 'val' in inference_cfg.data:
+                    dataset_configs.append(('val', inference_cfg.data['val']))
+                if 'train' in inference_cfg.data:
+                    dataset_configs.append(('train', inference_cfg.data['train']))
+            else:
+                if hasattr(inference_cfg.data, 'test'):
+                    dataset_configs.append(('test', getattr(inference_cfg.data, 'test')))
+                if hasattr(inference_cfg.data, 'val'):
+                    dataset_configs.append(('val', getattr(inference_cfg.data, 'val')))
+                if hasattr(inference_cfg.data, 'train'):
+                    dataset_configs.append(('train', getattr(inference_cfg.data, 'train')))
         
-        if not os.path.exists(test_img_dir):
+        # 尝试从配置中获取图像目录和split文件
+        for split_name, dataset_cfg in dataset_configs:
+            # 获取img_dir
+            if isinstance(dataset_cfg, dict):
+                img_dir = dataset_cfg.get('img_dir', None)
+                ann_dir = dataset_cfg.get('ann_dir', None)
+                split_file = dataset_cfg.get('split', None)
+                img_suffix = dataset_cfg.get('img_suffix', '.jpg')
+            else:
+                img_dir = getattr(dataset_cfg, 'img_dir', None) if hasattr(dataset_cfg, 'img_dir') else None
+                ann_dir = getattr(dataset_cfg, 'ann_dir', None) if hasattr(dataset_cfg, 'ann_dir') else None
+                split_file = getattr(dataset_cfg, 'split', None) if hasattr(dataset_cfg, 'split') else None
+                img_suffix = getattr(dataset_cfg, 'img_suffix', '.jpg') if hasattr(dataset_cfg, 'img_suffix') else '.jpg'
+            
+            if img_dir:
+                # 构建完整路径
+                full_img_dir = os.path.join(data_root, img_dir)
+                if os.path.exists(full_img_dir):
+                    test_img_dir = full_img_dir
+                    if ann_dir:
+                        full_ann_dir = os.path.join(data_root, ann_dir)
+                        if os.path.exists(full_ann_dir):
+                            test_ann_dir = full_ann_dir
+                    
+                    # 如果有split文件，使用split文件获取图像列表
+                    if split_file:
+                        split_path = os.path.join(data_root, split_file)
+                        if os.path.exists(split_path):
+                            print(f"✅ 使用 {split_name} 数据集的 split 文件: {split_file}")
+                            with open(split_path, 'r') as f:
+                                img_names = [line.strip() for line in f if line.strip()]
+                            # 根据img_suffix添加后缀
+                            img_files = []
+                            for name in img_names:
+                                # 如果name已经有后缀，直接使用；否则添加img_suffix
+                                if any(name.lower().endswith(ext) for ext in ['.jpg', '.jpeg', '.png']):
+                                    img_files.append(name)
+                                else:
+                                    img_files.append(name + img_suffix)
+                            print(f"✅ 从 split 文件读取到 {len(img_files)} 张图像")
+                            break
+                    
+                    # 如果没有split文件，直接读取目录中的所有图像
+                    if not img_files:
+                        all_files = [f for f in os.listdir(full_img_dir) 
+                                    if f.lower().endswith(('.jpg', '.jpeg', '.png'))]
+                        img_files = all_files
+                        print(f"✅ 从 {split_name} 数据集目录读取到 {len(img_files)} 张图像")
+                        break
+        
+        # 如果仍然没有找到，尝试旧的路径模式（向后兼容）
+        if not test_img_dir or not img_files:
+            print("⚠️  无法从配置文件读取数据集信息，尝试使用默认路径模式...")
+            possible_paths = [
+                ('images', 'test'),
+                ('images', 'val'),
+                ('images', 'train'),
+                ('test', 'images'),
+                ('val', 'images'),
+                ('train', 'images'),
+            ]
+            
+            for path1, path2 in possible_paths:
+                candidate_dir = os.path.join(data_root, path1, path2)
+                if os.path.exists(candidate_dir):
+                    test_img_dir = candidate_dir
+                    # 尝试找到对应的annotations目录
+                    if path1 == 'images':
+                        ann_candidate = os.path.join(data_root, 'annotations', path2)
+                    else:
+                        ann_candidate = os.path.join(data_root, path1, 'annotations')
+                    if os.path.exists(ann_candidate):
+                        test_ann_dir = ann_candidate
+                    print(f"✅ 找到图像目录: {test_img_dir}")
+                    break
+            
+            if test_img_dir:
+                img_files = [f for f in os.listdir(test_img_dir) if f.lower().endswith(('.jpg', '.jpeg', '.png'))]
+        
+        if not test_img_dir or not os.path.exists(test_img_dir):
             print(f"❌ 无法找到测试图像目录")
+            print(f"   data_root: {data_root}")
+            print(f"   请检查配置文件中的 data.test/img_dir 或 data.val/img_dir 配置")
             return
-        
-        # 获取图像文件列表
-        img_files = [f for f in os.listdir(test_img_dir) if f.lower().endswith(('.jpg', '.jpeg', '.png'))]
-        print(f"📸 找到 {len(img_files)} 张测试图像")
         
         if len(img_files) == 0:
-            print("❌ 没有找到测试图像")
+            print(f"❌ 没有找到测试图像")
+            print(f"   图像目录: {test_img_dir}")
             return
+        
+        print(f"📸 找到 {len(img_files)} 张测试图像")
+        print(f"   图像目录: {test_img_dir}")
+        if test_ann_dir:
+            print(f"   标注目录: {test_ann_dir}")
         
         # 推理每张图像
         print("🔍 开始推理...")
@@ -1698,10 +1868,24 @@ def auto_inference_after_training(config_file, checkpoint_file, data_root, outpu
         print(f"    ├── overlays/        # 叠加在原图上的结果")
         print(f"    └── comparisons/     # 对比图（原图+真实标注+预测结果）")
         
+        # 清理临时checkpoint文件（如果存在）
+        if 'temp_checkpoint_file' in locals() and temp_checkpoint_file and os.path.exists(temp_checkpoint_file):
+            try:
+                os.remove(temp_checkpoint_file)
+                print("\n🗑️  已清理临时checkpoint文件")
+            except:
+                pass
+        
     except Exception as e:
         print(f"❌ 自动推理过程中出现错误: {e}")
         import traceback
         traceback.print_exc()
+        # 即使出错也要清理临时文件
+        if 'temp_checkpoint_file' in locals() and temp_checkpoint_file and os.path.exists(temp_checkpoint_file):
+            try:
+                os.remove(temp_checkpoint_file)
+            except:
+                pass
 
 
 if __name__ == '__main__':
@@ -1724,6 +1908,44 @@ if __name__ == '__main__':
     # 构建推理参数
     config_file = args.config
     work_dir = args.work_dir if args.work_dir else osp.join('./work_dirs', osp.splitext(osp.basename(args.config))[0])
+    
+    # 重新加载配置文件以获取 data_root，确保与训练时使用相同的数据集路径
+    try:
+        inference_cfg = Config.fromfile(config_file)
+        # 优先从 test 配置读取，其次 val，最后 train
+        data_root = None
+        if hasattr(inference_cfg, 'data') and inference_cfg.data:
+            # 支持字典访问和属性访问两种方式
+            def get_data_root(dataset_key):
+                """从配置中获取指定数据集的数据根目录"""
+                if isinstance(inference_cfg.data, dict):
+                    # 字典访问方式
+                    if dataset_key in inference_cfg.data:
+                        dataset_cfg = inference_cfg.data[dataset_key]
+                        if isinstance(dataset_cfg, dict) and 'data_root' in dataset_cfg:
+                            return dataset_cfg['data_root']
+                else:
+                    # 属性访问方式
+                    if hasattr(inference_cfg.data, dataset_key):
+                        dataset_cfg = getattr(inference_cfg.data, dataset_key)
+                        if hasattr(dataset_cfg, 'data_root'):
+                            return dataset_cfg.data_root
+                return None
+            
+            # 按优先级尝试获取 data_root
+            data_root = get_data_root('test') or get_data_root('val') or get_data_root('train')
+            
+            if data_root:
+                print(f"📂 从配置文件中读取 data_root: {data_root}")
+            else:
+                data_root = "data/rice_leaf_disease"
+                print(f"⚠️  无法从配置文件读取 data_root，使用默认值: {data_root}")
+        else:
+            data_root = "data/rice_leaf_disease"
+            print(f"⚠️  配置文件中没有 data 配置，使用默认值: {data_root}")
+    except Exception as e:
+        print(f"⚠️  加载配置文件失败: {e}，使用默认 data_root")
+        data_root = "data/rice_leaf_disease"
     
     # 动态查找权重文件：优先使用best_mIoU权重，否则使用latest权重，最后使用最新的.pth文件
     checkpoint_file = None
@@ -1755,7 +1977,6 @@ if __name__ == '__main__':
                     checkpoint_file = str(max(checkpoint_files, key=lambda x: x.stat().st_mtime))
                     print(f"📦 使用最新检查点: {checkpoint_file}")
     
-    data_root = "data/rice_leaf_disease"  # 数据集根目录
     output_dir = os.path.join(work_dir, 'inference_results')  # 推理结果输出到工作目录下
     
     # 检查模型权重是否存在
