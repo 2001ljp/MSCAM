@@ -94,8 +94,15 @@ class ImageToTensor(object):
 
         for key in self.keys:
             img = results[key]
+            # 如果已经是 Tensor，先转换为 numpy
+            if isinstance(img, torch.Tensor):
+                img = img.cpu().numpy()
+            # 确保是 numpy 数组
+            if not isinstance(img, np.ndarray):
+                img = np.array(img)
             if len(img.shape) < 3:
                 img = np.expand_dims(img, -1)
+            # 使用 numpy 的 transpose（支持多维度）
             results[key] = to_tensor(img.transpose(2, 0, 1))
         return results
 
@@ -129,7 +136,22 @@ class Transpose(object):
         """
 
         for key in self.keys:
-            results[key] = results[key].transpose(self.order)
+            data = results[key]
+            # 处理 numpy 数组
+            if isinstance(data, np.ndarray):
+                results[key] = data.transpose(self.order)
+            # 处理 PyTorch Tensor
+            elif isinstance(data, torch.Tensor):
+                # PyTorch 的 transpose() 只接受两个参数，所以使用 permute() 来处理多个维度
+                if isinstance(self.order, (tuple, list)) and len(self.order) > 2:
+                    results[key] = data.permute(*self.order)
+                elif isinstance(self.order, (tuple, list)) and len(self.order) == 2:
+                    results[key] = data.transpose(self.order[0], self.order[1])
+                else:
+                    results[key] = data.transpose(self.order)
+            else:
+                # 其他类型，尝试直接调用 transpose
+                results[key] = data.transpose(self.order)
         return results
 
     def __repr__(self):
