@@ -158,8 +158,27 @@ class BaseSegmentor(nn.Module):
                 
                 return self.forward_test(imgs, **kwargs_dict)
 
+        # 兼容旧版调用：允许使用 img/img_meta 作为关键字参数
+        imgs = kwargs.pop('imgs', None)
+        img = kwargs.pop('img', None)
+        if imgs is None:
+            imgs = img
+
+        img_metas = kwargs.pop('img_metas', None)
+        img_meta = kwargs.pop('img_meta', None)
+        if img_metas is None:
+            img_metas = img_meta
+
+        if imgs is not None:
+            kwargs['imgs'] = imgs
+        if img_metas is not None:
+            kwargs['img_metas'] = img_metas
+
+        # forward_train/forward_test 均不需要 return_loss 关键字，提前弹出避免传递到 simple_test
+        return_loss = kwargs.pop('return_loss', None)
+
         with autocast(enabled=hasattr(self, 'fp16_enabled') and self.fp16_enabled):
-            if 'return_loss' in kwargs and kwargs['return_loss']:
+            if return_loss:
                 return self.forward_train(*args, **kwargs)
             else:
                 return self.forward_test(*args, **kwargs)
