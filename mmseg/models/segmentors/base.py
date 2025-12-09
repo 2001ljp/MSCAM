@@ -84,6 +84,28 @@ class BaseSegmentor(nn.Module):
                 augs (multiscale, flip, etc.) and the inner list indicates
                 images in a batch.
         """
+        def _meta_to_dict(meta_elem):
+            if isinstance(meta_elem, BaseDataElement):
+                meta_dict = {}
+                if hasattr(meta_elem, 'metainfo') and meta_elem.metainfo:
+                    meta_dict.update(meta_elem.metainfo)
+                for key in ['ori_shape', 'img_shape', 'pad_shape', 'scale_factor',
+                            'flip', 'flip_direction']:
+                    if hasattr(meta_elem, key):
+                        meta_dict[key] = getattr(meta_elem, key)
+                if 'ori_shape' not in meta_dict and 'img_shape' in meta_dict:
+                    meta_dict['ori_shape'] = meta_dict['img_shape']
+                return meta_dict
+            return meta_elem
+
+        normalized_metas = []
+        for single_meta in img_metas:
+            if isinstance(single_meta, (list, tuple)):
+                normalized_metas.append([_meta_to_dict(m) for m in single_meta])
+            else:
+                normalized_metas.append([_meta_to_dict(single_meta)])
+        img_metas = normalized_metas
+
         for var, name in [(imgs, 'imgs'), (img_metas, 'img_metas')]:
             if not isinstance(var, list):
                 raise TypeError(f'{name} must be a list, but got '
@@ -110,6 +132,19 @@ class BaseSegmentor(nn.Module):
 
     def forward(self, *args, **kwargs):
         """统一处理 predict/val 模式下的 img 和 img_meta，解包 BaseDataElement 并调用原 forward_test"""
+        def _normalize_img_metas(meta):
+            """Ensure img_metas is [[dict,...], ...] for forward_test."""
+            if meta is None:
+                return None
+            if not isinstance(meta, (list, tuple)):
+                return [[meta]]
+            if len(meta) == 0:
+                return [list(meta)]
+            first = meta[0]
+            if isinstance(first, (list, tuple)):
+                return [list(m) for m in meta]
+            return [list(meta)]
+
         if 'mode' in kwargs and not hasattr(self, 'mode'):
             mode = kwargs.pop('mode')
 
@@ -147,9 +182,7 @@ class BaseSegmentor(nn.Module):
                             converted_metas.append(meta_elem)
                     img_metas = converted_metas
                     
-                    # 添加调试信息
-                    print(f"转换后的meta示例: {img_metas[0] if img_metas else 'empty'}")
-
+                img_metas = _normalize_img_metas(img_metas)
                 # 同时传递img_metas和img_meta参数以支持所有可能的调用形式
                 kwargs_dict = {}
                 kwargs_dict.update(kwargs)  # 保留原始kwargs
@@ -172,7 +205,7 @@ class BaseSegmentor(nn.Module):
         if imgs is not None:
             kwargs['imgs'] = imgs
         if img_metas is not None:
-            kwargs['img_metas'] = img_metas
+            kwargs['img_metas'] = _normalize_img_metas(img_metas)
 
         # forward_train/forward_test 均不需要 return_loss 关键字，提前弹出避免传递到 simple_test
         return_loss = kwargs.pop('return_loss', None)

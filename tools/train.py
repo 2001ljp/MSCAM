@@ -1538,23 +1538,29 @@ def ensure_mmcv_parallel():
     fallback_module = types.ModuleType('mmcv.parallel')
     
     def _fallback_collate(batch, samples_per_gpu=1):
-        """自定义 collate 函数，能够处理 BaseDataElement 对象"""
-        def _extract_from_base_data_element(obj):
-            """递归提取 BaseDataElement 中的数据"""
+        """自定义 collate 函数，尽量模拟 mmcv DataContainer 行为"""
+        def _extract(obj):
             if isinstance(obj, BaseDataElement):
-                # 提取 BaseDataElement 中的数据
-                return _extract_from_base_data_element(obj.data)
-            elif isinstance(obj, dict):
-                return {k: _extract_from_base_data_element(v) for k, v in obj.items()}
-            elif isinstance(obj, (list, tuple)):
-                return type(obj)(_extract_from_base_data_element(item) for item in obj)
-            else:
-                return obj
-        
-        # 先提取所有 BaseDataElement 中的数据
-        processed_batch = [_extract_from_base_data_element(item) for item in batch]
-        # 然后使用 default_collate 处理
-        return default_collate(processed_batch)
+                return _extract(obj.data)
+            if isinstance(obj, dict):
+                return {k: _extract(v) for k, v in obj.items()}
+            if isinstance(obj, (list, tuple)):
+                return type(obj)(_extract(v) for v in obj)
+            return obj
+
+        processed = [_extract(item) for item in batch]
+
+        if isinstance(processed[0], dict):
+            collated = {}
+            for key in processed[0]:
+                values = [item[key] for item in processed]
+                if key == 'img_metas':
+                    collated[key] = values
+                else:
+                    collated[key] = default_collate(values)
+            return collated
+
+        return default_collate(processed)
     
     def _fallback_scatter(inputs, target_gpus, dim=0):
         if not isinstance(target_gpus, (list, tuple)) or len(target_gpus) == 0:

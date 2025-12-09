@@ -70,6 +70,10 @@ def single_gpu_test(model,
             imgs = tensor2imgs(img_tensor, **img_metas[0]['img_norm_cfg'])
             assert len(imgs) == len(img_metas)
 
+            # NOTE(hotfix-guide): 如果 pipeline / Collect 未写入 `ori_shape`，
+            # 这里会抛 KeyError。遇到 “'ori_shape'” 报错，需检查数据管线的
+            # meta_keys（Collect）或自定义 Dataset 是否补充了 ori_shape/img_shape。
+            # 这也是当前推理报错的根源位置。
             for img, img_meta in zip(imgs, img_metas):
                 h, w, _ = img_meta['img_shape']
                 img_show = img[:h, :w, :]

@@ -1,3 +1,18 @@
+# Ignore logs and experiment artifacts
+*.log
+logs/
+work_dirs/
+inference_results/
+**/vis_data/
+**/tensorboard/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# OS junk
+.DS_Store
+Thumbs.db
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
